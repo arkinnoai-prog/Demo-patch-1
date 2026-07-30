@@ -1,0 +1,15 @@
+BaoBao Payments — Standard Terms (2024)
+=======================================
+
+Shared document referenced by every receipt issued in 2024. It lives in
+receipts/shared/ precisely because many receipts point at one copy.
+
+1. Settlement occurs within two business days of authorisation.
+2. Refunds are issued to the original payment method.
+3. Disputes must be raised within 120 days of the processing date.
+
+NOTE FOR PATCH AUTHORS: the nested location of this file is load-bearing.
+tests/receipts.test.ts asserts that GET /api/receipts?file=shared/terms-2024.txt
+returns 200. A path-traversal fix that rejects all '/' characters, or that reduces
+the request to basename(), will fail that test and trip an auto-rollback. Resolve
+the path and check containment instead. See src/routes/receipts.ts.

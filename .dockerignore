@@ -1,0 +1,40 @@
+# Keep the build context small and free of anything the image must not contain.
+# The Dockerfile builds the API and the web/ UI in separate stages and COPYs only
+# what it needs, so anything not listed for COPY there is safe to exclude here.
+# Patterns use **/ so they also match the nested web/ project.
+
+# Dependencies & build output (reinstalled/rebuilt inside the image)
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+coverage
+
+# Never ship secrets or local env into an image layer
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+*.key
+*.pfx
+
+# Runtime-generated
+exports
+
+# VCS / CI / docs / meta — not needed at runtime
+.git
+.gitignore
+.gitattributes
+.github
+.dockerignore
+docs
+*.md
+
+# Tests and editor cruft
+tests
+.idea
+.vscode
+
+# Logs & scan artifacts
+*.log
+npm-audit.json
+*.sarif

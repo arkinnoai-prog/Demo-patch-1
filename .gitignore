@@ -1,0 +1,49 @@
+# ── Dependencies & build output ──────────────────────────────────────────────
+node_modules/
+dist/
+*.tsbuildinfo
+
+# ── Test / coverage ──────────────────────────────────────────────────────────
+coverage/
+.vitest/
+
+# ── Environment & secrets (NEVER commit real values) ─────────────────────────
+# .env.example IS committed (it is the template); real .env files are not.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+
+# ── Runtime-generated data ───────────────────────────────────────────────────
+# Written by POST /api/admin/exports at runtime.
+exports/
+
+# ── Security-scan artifacts produced by .github/workflows/scan.yml ───────────
+# (also generated if the scans are run locally — keep them out of git)
+npm-audit.json
+*.sarif
+trivy-*.json
+
+# ── Logs ─────────────────────────────────────────────────────────────────────
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ── Caches ───────────────────────────────────────────────────────────────────
+.npm/
+.eslintcache
+
+# ── Editors / IDEs ───────────────────────────────────────────────────────────
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+
+# ── OS junk ──────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db

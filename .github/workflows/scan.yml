@@ -1,0 +1,151 @@
+name: scan
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# In the full Ba0Ba0 POC this is replaced by the central reusable workflow:
+#   uses: <org>/baobao-workflows/.github/workflows/scan.yml@main
+# It is kept self-contained here so the seeded vulnerabilities are detectable
+# from day one, standalone.
+#
+# Four detection channels, one job each, matching POC-PLAN §5:
+#   sca        npm audit           -> pinned vulnerable dependencies      (scenario #1)
+#   codeql     CodeQL              -> SQLi, command injection, SSRF,      (scenario #2)
+#                                     path traversal, weak crypto, PRNG
+#   secrets    Gitleaks            -> hardcoded fraud-provider API key    (secret rotation)
+#   container  Trivy               -> outdated base image + OS CVEs       (scenario #3)
+#
+# Least privilege: `security-events: write` is granted per-job to the three jobs
+# that upload SARIF, and NOT to the `sca` job, which runs `npm ci` and therefore
+# executes dependency lifecycle scripts.
+#
+# Before go-live, pin every `uses:` by commit SHA rather than a moving tag.
+
+permissions:
+  contents: read
+
+jobs:
+  sca:
+    name: SCA — npm audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+
+      # Expected findings: jsonwebtoken, lodash, axios, moment, minimist, express.
+      # `|| true` keeps the demo pipeline reporting rather than hard-failing — this
+      # is deliberate for the POC narrative, NOT a recommendation. In the real
+      # estate the gate is enforced by the Ba0Ba0 policy engine on ingested
+      # findings, not by this exit code.
+      - name: npm audit (human-readable, report-only)
+        run: npm audit --audit-level=low || true
+
+      # Machine-readable output so a finding can never be invisible just because
+      # the step above swallowed its exit code. This is what the platform ingests
+      # via POST /api/ingest/scanner.
+      - name: npm audit (machine-readable)
+        if: always()
+        run: npm audit --json > npm-audit.json || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: npm-audit
+          path: npm-audit.json
+
+  codeql:
+    name: SAST — CodeQL
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      # CodeQL's JavaScript/TypeScript analysis extracts from source directly —
+      # no build needed. With no paths filter it scans the whole repo, so both the
+      # backend (src/) and the React frontend (web/src/) are covered. (dist/ and
+      # web/dist/ don't exist at analysis time since we don't build here, so there
+      # are no transpiled duplicates.)
+      #
+      # Expected queries to fire (all in security-extended):
+      #   Backend (src/):
+      #     js/sql-injection             src/routes/transactions.ts
+      #     js/command-line-injection    src/routes/admin.ts
+      #     js/path-injection            src/routes/admin.ts, src/routes/receipts.ts
+      #     js/request-forgery           src/routes/admin.ts
+      #     js/weak-cryptographic-algorithm  src/crypto.ts
+      #     js/insecure-randomness       src/crypto.ts
+      #     js/hardcoded-credentials     src/external/fraud.ts
+      #   Frontend (web/src/):
+      #     js/xss                       web/src/pages/Transactions.tsx (reflected),
+      #                                  web/src/pages/Receipts.tsx (DOM, via marked)
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v3
+
+  secrets:
+    name: Secret scan — Gitleaks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history — a rotated secret still lives in old commits
+
+      # The gitleaks binary is used directly rather than gitleaks-action, which
+      # requires a paid GITLEAKS_LICENSE for organisation-owned repos.
+      # Expected finding: FRAUD_API_KEY in src/external/fraud.ts.
+      - name: Run gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
+            detect --source=/repo \
+                   --report-format sarif \
+                   --report-path /repo/gitleaks.sarif \
+                   --redact \
+                   --exit-code 0
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks
+
+  container:
+    name: Container — Trivy image scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the runtime image
+        run: docker build -t baobao-payments-api:scan .
+
+      # Expected findings: CVEs in the pinned node:20.11.0 runtime and in the
+      # frozen Debian bookworm package set. Remediation is a base-image bump.
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: baobao-payments-api:scan
+          format: sarif
+          output: trivy-image.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: false
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image

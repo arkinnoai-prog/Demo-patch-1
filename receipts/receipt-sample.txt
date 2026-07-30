@@ -1,0 +1,13 @@
+BaoBao Payments — Receipt
+=========================
+
+Receipt no.   R-2024-000142
+Transaction   aaaaaaa1-0000-0000-0000-000000000001
+Customer      Grace Hopper <grace@example.com>
+Amount        42.50 USD
+Status        settled
+Processed     2024-03-14T09:21:44.000Z
+
+Terms that apply to this receipt: shared/terms-2024.txt
+
+Demo artifact for the Ba0Ba0 patch-automation POC. No real payment data.

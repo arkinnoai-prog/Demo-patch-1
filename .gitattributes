@@ -1,0 +1,14 @@
+# Normalise line endings. You are on Windows; CI and the container run on Linux.
+# Without this, files get committed with CRLF, which breaks shell scripts and the
+# Docker HEALTHCHECK and produces noisy cross-platform diffs.
+* text=auto eol=lf
+
+# Binary types that must never be normalised.
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+
+# Keep generated lockfiles out of diff/merge noise and language stats.
+package-lock.json -diff linguist-generated
