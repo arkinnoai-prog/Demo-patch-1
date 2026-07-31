@@ -65,6 +65,20 @@ resource allowAzureServices 'Microsoft.DBforPostgreSQL/flexibleServers/firewallR
   }
 }
 
+// Azure PostgreSQL blocks CREATE EXTENSION unless the extension is on the server's
+// allow-list, so db/schema.sql's `CREATE EXTENSION IF NOT EXISTS "pgcrypto"` fails
+// with 'extension "pgcrypto" is not allow-listed for users in Azure Database for
+// PostgreSQL'. Allow-listing it here keeps the application's schema unchanged —
+// the infrastructure adapts to the app, not the other way round.
+resource extensionsAllowList 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2024-08-01' = {
+  parent: server
+  name: 'azure.extensions'
+  properties: {
+    value: 'PGCRYPTO'
+    source: 'user-override'
+  }
+}
+
 // Allows the operator's workstation to run the one-time `npm run seed`. Without
 // this the Azure PG gateway rejects the connection before authentication, and the
 // database is never seeded — a failure invisible to CI, because /healthz has no DB
@@ -82,6 +96,7 @@ resource allowOperator 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@
   // 409 "an ongoing operation is in progress". Chaining the children avoids it.
   dependsOn: [
     allowAzureServices
+    extensionsAllowList
   ]
 }
 
@@ -97,6 +112,7 @@ resource databases 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2024-08-
     dependsOn: [
       allowAzureServices
       allowOperator
+      extensionsAllowList
     ]
   }
 ]

@@ -34,6 +34,25 @@ IMAGE_TAG="${IMAGE_TAG:-bootstrap}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+# Prevent MSYS from rewriting arguments that look like POSIX paths but are not
+# (role-assignment scopes, ACR image refs). File paths are converted explicitly
+# via winpath() instead.
+export MSYS_NO_PATHCONV=1
+
+# `az acr build` streams the remote build log, which contains non-ASCII characters
+# (e.g. ✓). On Windows the CLI defaults to the legacy console codepage and dies with
+# "'charmap' codec can't encode character". Force UTF-8 for the CLI's Python I/O.
+export PYTHONIOENCODING=utf-8
+
+# Git Bash / MSYS on Windows hands POSIX paths (/c/foo) to a native Windows az.exe,
+# which reads them as C:\c\foo and fails. Convert file paths for the CLI.
+# On Linux/macOS cygpath does not exist and the path is returned unchanged.
+# Note: callers must also set MSYS_NO_PATHCONV=1 so MSYS does not mangle non-path
+# arguments that merely look like paths (e.g. /subscriptions/... role scopes).
+winpath() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi
+}
+
 say()  { printf '\n\033[1;36m▸ %s\033[0m\n' "$*"; }
 ok()   { printf '  \033[1;32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[1;33m!\033[0m %s\n' "$*"; }
@@ -98,8 +117,8 @@ DEPLOY_NAME="${NAME_PREFIX}-${ENVIRONMENT}-$(date +%Y%m%d%H%M%S)"
 az deployment sub create \
   --name "$DEPLOY_NAME" \
   --location "$LOCATION" \
-  --template-file "${SCRIPT_DIR}/main.bicep" \
-  --parameters "${SCRIPT_DIR}/main.parameters.json" \
+  --template-file "$(winpath "${SCRIPT_DIR}/main.bicep")" \
+  --parameters "$(winpath "${SCRIPT_DIR}/main.parameters.json")" \
   --parameters \
       namePrefix="$NAME_PREFIX" \
       environmentName="$ENVIRONMENT" \
@@ -128,21 +147,55 @@ ok "Postgres:      ${POSTGRES_FQDN}"
 # ── 3. Build the first image and deploy it (phase 2) ─────────────────────────
 say "Building the application image in ACR"
 echo "  Builds the API and the React UI into a single image. Takes ~3-5 minutes."
-az acr build \
+# --no-logs is deliberate, not a convenience. Streaming the remote build log makes
+# the CLI crash on Windows: colorama wraps stdout and re-encodes it as cp1252, so
+# the ✓ characters in the build output raise UnicodeEncodeError
+# (colorama/ansitowin32.py -> encodings/cp1252.py). PYTHONUTF8/PYTHONIOENCODING do
+# not help because colorama re-wraps the stream after Python has configured it.
+# The build itself is unaffected — it runs server-side — so we queue it without
+# streaming and poll the run to completion instead, which is also what makes the
+# success/failure check explicit rather than inferred from the client's exit code.
+# With --no-wait the CLI emits the run id only on stderr ("Queued a build with ID:
+# cm5") and prints nothing to stdout, so --query runId yields an empty string.
+# Capture the combined output and parse the id out of it.
+BUILD_OUTPUT="$(az acr build \
   --registry "$REGISTRY_NAME" \
   --image "payments-api:${IMAGE_TAG}" \
   --image "payments-api:latest" \
-  --file "${REPO_ROOT}/Dockerfile" \
-  "${REPO_ROOT}" \
-  --output none
+  --file "$(winpath "${REPO_ROOT}/Dockerfile")" \
+  "$(winpath "${REPO_ROOT}")" \
+  --no-logs --no-wait 2>&1 || true)"
+BUILD_RUN_ID="$(printf '%s\n' "$BUILD_OUTPUT" \
+  | grep -oE 'Queued a build with ID: [A-Za-z0-9]+' | awk '{print $NF}' | tail -1)"
+
+if [ -z "$BUILD_RUN_ID" ]; then
+  warn "Could not queue the ACR build. CLI output:"
+  printf '%s\n' "$BUILD_OUTPUT" | tail -15
+  die "Image build could not be started."
+fi
+echo "  Queued run ${BUILD_RUN_ID}; waiting for it to finish…"
+BUILD_STATUS=""
+for _ in $(seq 1 120); do   # up to ~20 minutes
+  BUILD_STATUS="$(az acr task show-run --registry "$REGISTRY_NAME" \
+      --run-id "$BUILD_RUN_ID" --query status -o tsv 2>/dev/null || echo '')"
+  case "$BUILD_STATUS" in
+    Succeeded) break ;;
+    Failed|Canceled|Error|Timeout)
+      warn "Build ${BUILD_RUN_ID} ended with status: ${BUILD_STATUS}"
+      warn "Inspect it with: az acr task logs -r ${REGISTRY_NAME} --run-id ${BUILD_RUN_ID}"
+      die "Image build failed." ;;
+  esac
+  sleep 10
+done
+[ "$BUILD_STATUS" = "Succeeded" ] || die "Build ${BUILD_RUN_ID} did not finish in time (last status: ${BUILD_STATUS:-unknown})."
 ok "Image built: ${REGISTRY_SERVER}/payments-api:${IMAGE_TAG}"
 
 say "Redeploying with the real image (enables the health probes)"
 az deployment sub create \
   --name "${DEPLOY_NAME}-app" \
   --location "$LOCATION" \
-  --template-file "${SCRIPT_DIR}/main.bicep" \
-  --parameters "${SCRIPT_DIR}/main.parameters.json" \
+  --template-file "$(winpath "${SCRIPT_DIR}/main.bicep")" \
+  --parameters "$(winpath "${SCRIPT_DIR}/main.parameters.json")" \
   --parameters \
       namePrefix="$NAME_PREFIX" \
       environmentName="$ENVIRONMENT" \
@@ -150,6 +203,7 @@ az deployment sub create \
       postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" \
       paymentsApiJwtSecret="$JWT_SECRET" \
       operatorIpAddress="$OPERATOR_IP" \
+      resourceGroupName="$RESOURCE_GROUP" \
       paymentsApiImage="${REGISTRY_SERVER}/payments-api:${IMAGE_TAG}" \
   --output none
 ok "Application deployed"
@@ -158,8 +212,18 @@ ok "Application deployed"
 if [ -n "$OPERATOR_IP" ]; then
   say "Seeding the database (schema + demo data)"
   if [ -d "${REPO_ROOT}/node_modules" ]; then
-    DATABASE_URL="postgresql://baobao:${POSTGRES_ADMIN_PASSWORD}@${POSTGRES_FQDN}:5432/payments?sslmode=verify-full" \
-      npm --prefix "$REPO_ROOT" run seed && ok "Database seeded" || warn "Seed failed — run it manually (see DEPLOYMENT.md)"
+    # `cd` rather than `npm --prefix`: npm is a native Windows binary under Git
+    # Bash, so a POSIX --prefix (/c/...) is read as C:\c\... and the package.json
+    # is not found. Changing directory in the subshell avoids path translation.
+    if (
+      cd "$REPO_ROOT" &&
+      DATABASE_URL="postgresql://baobao:${POSTGRES_ADMIN_PASSWORD}@${POSTGRES_FQDN}:5432/payments?sslmode=verify-full" \
+        npm run seed
+    ); then
+      ok "Database seeded"
+    else
+      warn "Seed failed — run it manually (see DEPLOYMENT.md)"
+    fi
   else
     warn "node_modules missing — run 'npm ci' then re-run the seed command in DEPLOYMENT.md"
   fi
