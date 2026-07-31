@@ -52,7 +52,8 @@ var tags = {
   costCentre: 'poc'
 }
 
-var resourceGroupName = 'rg-${namePrefix}-${environmentName}-sea'
+@description('Resource group to create. Shared by all the iCompaz demo projects.')
+param resourceGroupName string = 'icompaz-patch'
 
 // ── Resource group ───────────────────────────────────────────────────────────
 resource rg 'Microsoft.Resources/resourceGroups@2024-03-01' = {

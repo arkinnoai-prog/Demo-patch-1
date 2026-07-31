@@ -28,7 +28,7 @@ ENVIRONMENT="${ENVIRONMENT:-demo}"
 LOCATION="${LOCATION:-southeastasia}"          # Singapore
 GITHUB_REPO="${GITHUB_REPO:-arkinnoai-prog/Demo-patch-1}"
 APP_REGISTRATION_NAME="${APP_REGISTRATION_NAME:-sp-${NAME_PREFIX}-github-deploy}"
-RESOURCE_GROUP="rg-${NAME_PREFIX}-${ENVIRONMENT}-sea"
+RESOURCE_GROUP="${RESOURCE_GROUP:-icompaz-patch}"
 IMAGE_TAG="${IMAGE_TAG:-bootstrap}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -107,6 +107,7 @@ az deployment sub create \
       postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" \
       paymentsApiJwtSecret="$JWT_SECRET" \
       operatorIpAddress="$OPERATOR_IP" \
+      resourceGroupName="$RESOURCE_GROUP" \
   --output none
 ok "Infrastructure deployed"
 

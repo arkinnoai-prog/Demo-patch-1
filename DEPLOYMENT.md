@@ -31,7 +31,7 @@ code and run the deployment. `scan.yml` exists for reference but is
 
 ## 2. What gets created
 
-One resource group: **`rg-baobao-demo-sea`** in **`southeastasia`** — the closest
+One resource group: **`icompaz-patch`** in **`southeastasia`** — the closest
 Azure region to Singapore (it is physically *in* Singapore).
 
 | Resource | Purpose | SKU | ~Cost/mo |
@@ -153,7 +153,7 @@ deployment is traceable to an exact image.
 
 ```bash
 az containerapp ingress traffic set \
-  --name ca-baobao-payments-api-demo -g rg-baobao-demo-sea \
+  --name ca-baobao-payments-api-demo -g icompaz-patch \
   --revision-weight <previous-revision>=100
 ```
 
@@ -171,7 +171,7 @@ sets them for you:
 | `AZURE_CLIENT_ID` | app registration app id |
 | `AZURE_TENANT_ID` | directory (tenant) id |
 | `AZURE_SUBSCRIPTION_ID` | subscription id |
-| `AZURE_RESOURCE_GROUP` | `rg-baobao-demo-sea` |
+| `AZURE_RESOURCE_GROUP` | `icompaz-patch` |
 | `AZURE_REGISTRY_NAME` | `crbaobaodemo…` |
 | `AZURE_CONTAINER_APP` | `ca-baobao-payments-api-demo` |
 
@@ -203,7 +203,7 @@ a cheap, fast, disposable estate:
 ## 7. Teardown
 
 ```bash
-az group delete --name rg-baobao-demo-sea --yes --no-wait
+az group delete --name icompaz-patch --yes --no-wait
 ```
 
 Everything lives in the one resource group, so that removes the entire estate and
