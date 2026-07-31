@@ -168,19 +168,32 @@ else
 fi
 
 # ── 5. OIDC identity for GitHub Actions ──────────────────────────────────────
-say "Configuring GitHub → Azure OIDC (no stored secrets)"
-CLIENT_ID="$(az ad app list --display-name "$APP_REGISTRATION_NAME" --query "[0].appId" -o tsv 2>/dev/null || echo '')"
-if [ -z "$CLIENT_ID" ]; then
-  CLIENT_ID="$(az ad app create --display-name "$APP_REGISTRATION_NAME" --query appId -o tsv)"
-  ok "Created app registration ${APP_REGISTRATION_NAME}"
-else
-  ok "Reusing app registration ${APP_REGISTRATION_NAME}"
-fi
+# Entirely OPTIONAL and entirely non-fatal. It wires GitHub's tag-push deploys.
+# It needs (a) permission to register an Entra app and (b) Owner or User Access
+# Administrator to create the role assignment — neither of which is required to
+# deploy and run the app. By this point the app is already live and seeded, so a
+# failure here must never abort the run. Skip it entirely with SKIP_OIDC=1.
+OIDC_READY=true
+setup_oidc() {
+  say "Configuring GitHub → Azure OIDC (no stored secrets)"
+  CLIENT_ID="$(az ad app list --display-name "$APP_REGISTRATION_NAME" --query "[0].appId" -o tsv 2>/dev/null || echo '')"
+  if [ -z "$CLIENT_ID" ]; then
+    CLIENT_ID="$(az ad app create --display-name "$APP_REGISTRATION_NAME" --query appId -o tsv 2>/dev/null || echo '')"
+    if [ -z "$CLIENT_ID" ]; then
+      warn "Could not register an Entra application."
+      warn "Your tenant may restrict app registration, or you lack the permission."
+      OIDC_READY=false
+      return 0
+    fi
+    ok "Created app registration ${APP_REGISTRATION_NAME}"
+  else
+    ok "Reusing app registration ${APP_REGISTRATION_NAME}"
+  fi
 
 # Graph is eventually consistent after app creation — retry rather than die.
 if ! az ad sp show --id "$CLIENT_ID" >/dev/null 2>&1; then
   retry 12 5 az ad sp create --id "$CLIENT_ID" >/dev/null \
-    || die "Could not create the service principal for ${CLIENT_ID} (Entra replication). Re-run the script."
+    || { warn "Could not create the service principal (Entra replication)."; OIDC_READY=false; return 0; }
 fi
 SP_OBJECT_ID="$(retry 12 5 az ad sp show --id "$CLIENT_ID" --query id -o tsv)"
 ok "Service principal ready"
@@ -199,7 +212,7 @@ else
     \"issuer\": \"https://token.actions.githubusercontent.com\",
     \"subject\": \"${FED_SUBJECT}\",
     \"audiences\": [\"api://AzureADTokenExchange\"]
-  }" >/dev/null || die "Could not create the federated credential."
+  }" >/dev/null || { warn "Could not create the federated credential."; OIDC_READY=false; return 0; }
   ok "Added federated credential '${FED_NAME}' (${FED_SUBJECT})"
 fi
 
@@ -230,10 +243,21 @@ else
     ok "Role assigned (scoped to the resource group)"
   fi
 fi
+}
+
+if [ "${SKIP_OIDC:-0}" = "1" ]; then
+  warn "SKIP_OIDC=1 — skipping the GitHub OIDC setup"
+  OIDC_READY=false
+else
+  setup_oidc || true
+fi
 
 # ── 6. Configure the GitHub repo ─────────────────────────────────────────────
 say "Setting GitHub Actions variables"
-if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
+if [ "$OIDC_READY" != "true" ]; then
+  warn "Skipping — the OIDC identity is not usable yet (see above)."
+  warn "The deployed app is unaffected; only 'git tag' auto-deploys need this."
+elif command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
   gh api "repos/${GITHUB_REPO}/environments/${ENVIRONMENT}" -X PUT >/dev/null 2>&1 \
     && ok "Environment '${ENVIRONMENT}' ready" \
     || warn "Could not create the '${ENVIRONMENT}' environment — create it in Settings → Environments"
