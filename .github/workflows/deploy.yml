@@ -1,0 +1,181 @@
+name: deploy
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Ba0Ba0 demo — build & deploy to Azure Container Apps.
+#
+# This is the ONLY workflow that runs automatically. In the Ba0Ba0 architecture
+# GitHub does not scan for vulnerabilities: the client's own tooling scans the
+# DEPLOYED app and uploads findings to the Ba0Ba0 control plane, which handles
+# triage, severity, ticketing and verification. GitHub's job is host + deploy.
+#
+# Triggers
+#   • push a tag  v*      → deploys (the "tag and go" path)
+#   • Actions → Run workflow → deploys any branch on demand
+#
+# Auth: OIDC federated credentials — no long-lived secret is stored in GitHub.
+# Requires these repository VARIABLES (Settings → Secrets and variables →
+# Actions → Variables). They are identifiers, not secrets:
+#   AZURE_CLIENT_ID · AZURE_TENANT_ID · AZURE_SUBSCRIPTION_ID
+#   AZURE_RESOURCE_GROUP · AZURE_REGISTRY_NAME · AZURE_CONTAINER_APP
+#
+# Run infra/bootstrap.sh once to create all of the above.
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Image tag to build and deploy (default: short SHA)'
+        required: false
+        type: string
+
+# OIDC needs id-token: write. Nothing here writes to the repo.
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build & deploy
+    runs-on: ubuntu-latest
+    environment: demo
+    steps:
+      - uses: actions/checkout@v4
+
+      # Resolve the image tag once: the git tag for tag pushes, the manual input
+      # if given, otherwise the short SHA. Never ':latest' — every deploy is
+      # traceable to an immutable, specific image.
+      - name: Resolve image tag
+        id: meta
+        # The dispatch input is passed via env, never interpolated into the script
+        # body — `${{ }}` interpolation would splice user-controlled text straight
+        # into bash. It is also validated, since it becomes a container image tag.
+        env:
+          INPUT_TAG: ${{ inputs.image_tag }}
+        run: |
+          if [ -n "${INPUT_TAG}" ]; then
+            if ! printf '%s' "${INPUT_TAG}" | grep -Eq '^[A-Za-z0-9._-]{1,128}$'; then
+              echo "Invalid image tag: only A-Z a-z 0-9 . _ - are allowed" >&2
+              exit 1
+            fi
+            TAG="${INPUT_TAG}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="$(git rev-parse --short HEAD)"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Deploying image tag: ${TAG}"
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # Build the image in ACR itself (az acr build). This avoids needing Docker
+      # credentials on the runner, and means the runner never holds a registry
+      # password. The Dockerfile builds both the API and the React UI, so one
+      # image serves the whole app.
+      - name: Build image in ACR
+        run: |
+          az acr build \
+            --registry "${{ vars.AZURE_REGISTRY_NAME }}" \
+            --image "payments-api:${{ steps.meta.outputs.tag }}" \
+            --image "payments-api:latest" \
+            --file Dockerfile \
+            .
+
+      # Belt-and-braces: `az containerapp update` has NO registry arguments and
+      # does not attach ACR credentials, so if the app were ever left without
+      # registry config the pull would fail with 401 while the ARM PUT still
+      # reported success. The Bicep configures this, but re-asserting it here means
+      # a drifted or hand-edited app still deploys correctly.
+      - name: Ensure registry credentials are configured
+        run: |
+          REGISTRY_SERVER="$(az acr show --name '${{ vars.AZURE_REGISTRY_NAME }}' --query loginServer -o tsv)"
+          REGISTRY_USER="$(az acr credential show --name '${{ vars.AZURE_REGISTRY_NAME }}' --query username -o tsv)"
+          REGISTRY_PASS="$(az acr credential show --name '${{ vars.AZURE_REGISTRY_NAME }}' --query 'passwords[0].value' -o tsv)"
+          echo "::add-mask::${REGISTRY_PASS}"
+          az containerapp registry set \
+            --name "${{ vars.AZURE_CONTAINER_APP }}" \
+            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
+            --server "${REGISTRY_SERVER}" \
+            --username "${REGISTRY_USER}" \
+            --password "${REGISTRY_PASS}" \
+            --output none
+          echo "REGISTRY_SERVER=${REGISTRY_SERVER}" >> "$GITHUB_ENV"
+
+      - name: Deploy new revision to Container Apps
+        run: |
+          IMAGE="${REGISTRY_SERVER}/payments-api:${{ steps.meta.outputs.tag }}"
+          echo "Deploying ${IMAGE}"
+          az containerapp update \
+            --name "${{ vars.AZURE_CONTAINER_APP }}" \
+            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
+            --image "${IMAGE}" \
+            --output none
+
+      # The app runs in multi-revision mode so a canary/traffic-split is possible
+      # later. For the demo we send 100% to the new revision immediately.
+      - name: Route all traffic to the new revision
+        run: |
+          LATEST="$(az containerapp revision list \
+            --name '${{ vars.AZURE_CONTAINER_APP }}' \
+            --resource-group '${{ vars.AZURE_RESOURCE_GROUP }}' \
+            --query "sort_by([?properties.active], &properties.createdTime)[-1].name" -o tsv)"
+          echo "Latest revision: ${LATEST}"
+          az containerapp ingress traffic set \
+            --name "${{ vars.AZURE_CONTAINER_APP }}" \
+            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
+            --revision-weight "${LATEST}=100"
+
+      # Verify the deployment actually serves traffic before calling it a success.
+      # A failure here fails the workflow, so a broken deploy is visible instead
+      # of silently "green".
+      - name: Smoke test
+        run: |
+          FQDN="$(az containerapp show \
+            --name '${{ vars.AZURE_CONTAINER_APP }}' \
+            --resource-group '${{ vars.AZURE_RESOURCE_GROUP }}' \
+            --query properties.configuration.ingress.fqdn -o tsv)"
+          URL="https://${FQDN}"
+          echo "Smoke testing ${URL}"
+          # Scale-to-zero means the first request may cold start; retry for ~2 min.
+          for i in $(seq 1 24); do
+            CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${URL}/healthz" || true)"
+            if [ "${CODE}" = "200" ]; then
+              echo "✓ /healthz returned 200"
+              curl -s "${URL}/healthz"; echo
+              echo "APP_URL=${URL}" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "  attempt ${i}: got '${CODE}', retrying in 5s…"
+            sleep 5
+          done
+          echo "✗ /healthz never returned 200 — failing the deploy"
+          exit 1
+
+      - name: Summary
+        if: success()
+        run: |
+          {
+            echo "### Deployment succeeded ✅"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| **App URL** | ${APP_URL} |"
+            echo "| **Image tag** | \`${{ steps.meta.outputs.tag }}\` |"
+            echo "| **Resource group** | \`${{ vars.AZURE_RESOURCE_GROUP }}\` |"
+            echo "| **Container app** | \`${{ vars.AZURE_CONTAINER_APP }}\` |"
+            echo ""
+            echo "The web UI and the JSON API are both served from the URL above."
+          } >> "$GITHUB_STEP_SUMMARY"

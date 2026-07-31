@@ -206,9 +206,13 @@ test proves it.
   runtime with prod deps only), runs as the non-root `node` user, honors `PORT`,
   and exposes a dependency-free `/healthz` for the liveness probe.
 - **Azure Container Apps:** deployed as a container app where each **revision is
-  an environment**. Traffic-splitting/canary and multi-revision mode are
-  configured by the platform's Terraform (not in this repo). Azure auth uses
-  OIDC federated credentials — no long-lived secrets in GitHub.
+  an environment**. The estate is defined **in this repo** as Bicep under
+  [`../infra/`](../infra/): multi-revision mode is set in
+  [`../infra/modules/container-app.bicep`](../infra/modules/container-app.bicep)
+  and the traffic shift is performed by
+  [`../.github/workflows/deploy.yml`](../.github/workflows/deploy.yml). Azure auth
+  uses OIDC federated credentials — no long-lived secrets in GitHub. Full runbook:
+  [`../DEPLOYMENT.md`](../DEPLOYMENT.md).
 
 ---
 

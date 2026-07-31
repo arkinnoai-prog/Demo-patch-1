@@ -1,14 +1,20 @@
-name: scan
+name: scan (manual only)
 
+# ⚠️  DELIBERATELY MANUAL — do not add push/pull_request triggers.
+#
+# In the Ba0Ba0 architecture, GitHub does NOT detect vulnerabilities. The client's
+# own security tooling scans the DEPLOYED application, and those findings are
+# uploaded into the Ba0Ba0 control plane, which does triage, severity, ticketing
+# and verification. GitHub's only jobs in this repo are (a) host the code and
+# (b) run the deployment pipeline in deploy.yml.
+#
+# This workflow is retained because VULNERABILITIES.md cites it as the reference
+# for how each seeded finding is detected, and because it is useful to run
+# on-demand when demonstrating a scanner. Run it from the Actions tab
+# ("Run workflow") when you want it — it will never run on a push, so it cannot
+# put a red ✗ on the repo or interfere with the deployment pipeline.
 on:
-  push:
-  pull_request:
   workflow_dispatch:
-
-# In the full Ba0Ba0 POC this is replaced by the central reusable workflow:
-#   uses: <org>/baobao-workflows/.github/workflows/scan.yml@main
-# It is kept self-contained here so the seeded vulnerabilities are detectable
-# from day one, standalone.
 #
 # Four detection channels, one job each, matching POC-PLAN §5:
 #   sca        npm audit           -> pinned vulnerable dependencies      (scenario #1)

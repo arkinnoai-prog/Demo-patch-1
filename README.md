@@ -130,6 +130,26 @@ Seeded demo logins (`email` / `password`): `ada@example.com` / `demo-pass-ada`
 (admin), `grace@example.com` / `demo-pass-grace`, `alan@example.com` /
 `demo-pass-alan`.
 
+## Deploy to Azure
+
+Ready-to-deploy Bicep template + tag-triggered CD. One resource group in
+**Southeast Asia (Singapore)**, minimal configuration, ~$18–20/month, shared by
+all three demo projects.
+
+```bash
+./infra/bootstrap.sh          # one time: creates everything + wires GitHub OIDC
+git tag v1.0.0 && git push origin v1.0.0    # every deploy after that
+```
+
+**Full runbook: [`DEPLOYMENT.md`](DEPLOYMENT.md)** — what gets created, costs,
+adding demo projects #2/#3, rollback, and teardown.
+
+> **Note on scanning:** in the Ba0Ba0 architecture GitHub does *not* detect
+> vulnerabilities — the client's own tooling scans the deployed app and uploads
+> findings to the Ba0Ba0 control plane. `.github/workflows/scan.yml` is therefore
+> **manual-only** (`workflow_dispatch`) and never runs on a push; `deploy.yml` is
+> the only automatic workflow.
+
 ## Scripts
 
 | Command | Does |
