@@ -217,14 +217,18 @@ else
         --role Contributor \
         --scope "$RG_SCOPE" >/dev/null 2>&1; then
     warn "Could not create the role assignment."
-    warn "You likely need Owner or User Access Administrator on the subscription."
-    warn "Ask an admin to run:"
+    warn "This needs Owner or User Access Administrator on the subscription;"
+    warn "plain Contributor cannot create role assignments."
+    warn ""
+    warn "The app is deployed and working — only GitHub's automatic deploys are"
+    warn "blocked. Ask an admin to run:"
     warn "  az role assignment create --assignee-object-id ${SP_OBJECT_ID} \\"
     warn "    --assignee-principal-type ServicePrincipal --role Contributor \\"
     warn "    --scope ${RG_SCOPE}"
-    die "Deployments from GitHub will fail until this exists."
+    OIDC_READY=false
+  else
+    ok "Role assigned (scoped to the resource group)"
   fi
-  ok "Role assigned (scoped to the resource group)"
 fi
 
 # ── 6. Configure the GitHub repo ─────────────────────────────────────────────
